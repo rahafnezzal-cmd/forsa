@@ -169,3 +169,18 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
   - «أبحث عن ورشة عن بُعد في تحليل البيانات، برسوم لا تتجاوز ١٠٠ ريال» → topic تحليل البيانات, workshop, online, ≤ 100 SAR (2.9 s)
   - «دورة بايثون حضورية في جدة خلال نوفمبر، ولا أبي مسابقات» → topic بايثون, course, excluded competition, جدة, in_person, 2026-11-01..2026-11-30 (3.7 s)
 - `python -m pytest checks` → 384 passed, 73 failed; every failure is in a block not written yet (retrieval, tools, validation, workflow).
+
+---
+
+## 2026-12-08: Day 3, step 8a (block: retrieval)
+
+**What was built**
+- `backend/app/search/retrieval.py`: `search` ranks candidates with BM25 over the title (weight ×3) and the latest announcement text. Words are normalized (`normalize_arabic`), the article «ال» (with و/ب/ف/ك/لل) is removed, and stopwords (including type words such as «دورة»، «نشاط», which are filters, not topics) are dropped. A candidate must share at least half of the topic words, so an unrelated topic returns nothing. Code written by Claude at Rahaf's request. `[Claude-suggested]`
+
+**Decisions and why**
+- Method: Rahaf first chose embeddings through the API `[Rahaf]`. A live test showed OpenRouter returns 404 for both `openai/text-embedding-3-small` and `qwen/qwen3-embedding-8b` ("guardrail restrictions and data policy" on the account), and `checks/test_retrieval.py` runs offline. Decision: BM25 now; Rahaf asks the instructor about the account privacy setting; embeddings may be added later as a reranker on top of BM25 and measured on Day 4 `[Rahaf]`.
+- Found on real data: «بايثون» returned 0 results because the data writes «Python». Added a small alias table for the only four Latin-script tools in the raw file (Power BI 79 rows, Python 72, SQL 70, Excel 66). This is the synonym weakness of keywords; embeddings would solve it more generally.
+
+**Check results (actually run)**
+- `python -m pytest checks/test_retrieval.py` → 22 passed
+- Real store: «بايثون» → «مقدمة في Python»; «باور بي آي» → «لوحات Power BI»; DEV-03 query → «استعلامات SQL للبيانات»; «رحلات فضائية إلى المريخ» → no result.
