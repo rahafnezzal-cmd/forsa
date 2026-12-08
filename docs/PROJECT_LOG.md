@@ -129,3 +129,21 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 
 **Evidence**
 - Commit: `31110f3` Implement prepare and OpportunityRepository with a JSON store
+
+---
+
+## 2026-12-08: Day 3, step 6 (block: constraints)
+
+**What was built**
+- `backend/app/rules/constraints.py`: `check_constraints` gives `fits` / `fails` / `unknown` with reasons, unknown fields and missing profile fields. One small function per rule (city, type, delivery mode, dates, budget, duration, skills); the verdict is decided once at the end. Code written by Claude at Rahaf's request. `[Claude-suggested]`
+
+**Decisions and why**
+- A field in `opp.conflicts` is read as unknown, never as one side.
+- City and skills are compared after `normalize_arabic` (spelling and letter case do not matter).
+- Hybrid with remote allowed but attendance not stated → `unknown`, not `fails` (unknown is a value). Checked on the data: all 264 hybrid opportunities state that the first meeting must be attended in person, so this case does not occur today; it is a safeguard. Confirmed `[Rahaf]`.
+- «الخبرة السابقة ليست شرطاً» is NOT read as `required_skills = []`: the labelled samples mark skills as absent for it (SRC-0700, SRC-0691), and SRC-0666 has the same phrase next to «معرفة Excel مطلوبة». Kept as is `[Rahaf]`.
+- Consequence to handle later: only 38 of 900 opportunities state their skills, so most verdicts are `unknown`. Unknown is not excluded: steps 8–9 should rank `fits` before `unknown`, say what is unknown, and ask the user (`needs_info`) when the gap is in the profile.
+
+**Check results (actually run)**
+- `python -m pytest checks/test_constraints.py` → 44 passed
+- `python -m pytest checks` → 351 passed, 106 failed; every failure is in a block not written yet (llm_client, request_reading, retrieval, tools, validation, workflow).
