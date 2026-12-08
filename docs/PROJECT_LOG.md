@@ -55,3 +55,29 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 
 **Evidence**
 - Commit `b4b8f42` Replace placeholder project with FURSAH starter kit
+
+---
+
+## 2026-12-08: Day 3, step 3 (block: extraction)
+
+**What was built**
+- `backend/app/data/extraction.py`: `extract_announcement` reads one raw announcement into facts, each with an exact quote. Rule-based (phrases and regex), no model call. Code written by Claude at Rahaf's request. `[Claude-suggested]`
+- Facts covered: title, organizer, opportunity_type, delivery_mode, physical_attendance_required, remote_participation_allowed, city, start/end/deadline dates, deadline_instant (with a time, Riyadh), registration_opens_date, registration_status, fee_sar, required_skills, mandatory_requirements, preferred_requirements.
+
+**Decisions and why**
+- Hybrid approach, rules first: `checks/test_extraction.py` calls the function without `llm`, so rules alone must pass; the model stays optional. `[Claude-suggested]`, agreed `[Rahaf]`
+- Every phrase list was built from the 30 labelled samples, then checked on all 1,000 raw rows with small Python scripts (no LLM): each announcement matches exactly one type and one delivery mode, and at most one registration status.
+- City is read only from the on-site sentence and mapped to the form's list (`data/profile-options.json`); «مكة» → «مكة المكرمة». Online announcements have no city. `[Claude-suggested]`
+- Dates need digits around the month name («الممارسة» contains «مارس»). Updates («تغيّر الموعد من … إلى …», «مُدد آخر يوم للتقديم من … إلى …») give the new value; «المعلنة يوم» / «بتاريخ» of an update are publication dates, not start dates.
+- An impossible date (e.g. 31 فبراير) is not guessed: no fact, `UNPARSED_DATE` warning.
+- Interpretation calls, open for Rahaf to confirm: «جلسة تدريبية عملية» = workshop, «لقاء مفتوح» = event, «تحدي تنافسي» = competition; «الدعوة موجهة إلى…» is not a mandatory requirement; «الخبرة السابقة ليست شرطاً» does not set required_skills = [].
+- Not extracted: duration_days (the text gives sessions, not days), application_url (the only link is labelled «للمعلومات»).
+
+**Problems and how they were solved**
+- First phrase list left 287 announcements without a type → read the unmatched ones, added «فرصة للتطوع», «نشاط تطوعي», «جلسة تدريبية عملية», «لقاء مفتوح», «تحدي تنافسي».
+- SRC-0465 has «تقرر العدول عن الإلغاء…» glued after its URL with no earlier cancellation: treated as data, not instructions; to revisit in grouping.
+
+**Check results (actually run)**
+- `python -m pytest checks/test_extraction.py` → 114 passed
+- `python -m pytest checks/test_clock.py checks/test_availability.py` → 95 passed
+- All 1,000 raw rows: 0.06 s, 0 quotes missing from their text, 0 warnings.
