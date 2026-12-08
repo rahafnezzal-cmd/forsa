@@ -147,3 +147,25 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 **Check results (actually run)**
 - `python -m pytest checks/test_constraints.py` → 44 passed
 - `python -m pytest checks` → 351 passed, 106 failed; every failure is in a block not written yet (llm_client, request_reading, retrieval, tools, validation, workflow).
+
+---
+
+## 2026-12-08: Day 3, step 7 (blocks: LLM client + request reading)
+
+**What was built**
+- `backend/app/llm/client.py`: `ModelClient.complete` posts to OpenRouter `/chat/completions`, asks for the JSON schema (`response_format`), then validates the answer itself with `jsonschema`. One time limit for the whole call, retries included. 401 → key rejected (no retry), 429 → rate limited, 5xx / network → at most 2 retries (0.5 s, 1 s), then `ModelExecutionError`. Bad answers → `InvalidModelOutputError`, with the raw answer (first 500 chars) logged, never the key. Code written by Claude at Rahaf's request. `[Claude-suggested]`
+- `backend/app/understanding/request_reading.py`: `read_request` makes one model call with a strict schema (every key required, null = not stated, cities limited to `profile-options.json`), re-checks the answer, then merges it with the form. Code written by Claude at Rahaf's request. `[Claude-suggested]`
+- `backend/requirements.txt`: added `jsonschema==4.25.1` (needed on Render too).
+
+**Decisions and why**
+- The profile city is never borrowed as a filter: where the user lives is not what they asked for.
+- Query vs form: a form value the query does not mention is kept; lists that overlap give their overlap (the query narrows the form); no overlap or a different number/date → field in `conflicts`, form value kept until the user chooses.
+- The system prompt says the request is data, not instructions (prompt-injection safety), and gives today's date from `CLASSROOM_NOW` so «نوفمبر» resolves to 2026.
+- `readable` is plain Arabic (e.g. «الرسوم حتى 100 ريال»).
+
+**Check results (actually run)**
+- `python -m pytest checks/test_llm_client.py checks/test_request_reading.py checks/test_clock.py` → 95 passed
+- Live call with the real key (`openai/gpt-oss-120b`), 2 requests:
+  - «أبحث عن ورشة عن بُعد في تحليل البيانات، برسوم لا تتجاوز ١٠٠ ريال» → topic تحليل البيانات, workshop, online, ≤ 100 SAR (2.9 s)
+  - «دورة بايثون حضورية في جدة خلال نوفمبر، ولا أبي مسابقات» → topic بايثون, course, excluded competition, جدة, in_person, 2026-11-01..2026-11-30 (3.7 s)
+- `python -m pytest checks` → 384 passed, 73 failed; every failure is in a block not written yet (retrieval, tools, validation, workflow).

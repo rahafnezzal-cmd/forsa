@@ -10,6 +10,8 @@ pydantic==2.13.5
 pydantic-settings==2.15.0
 # Model calls to OpenRouter.
 httpx==0.28.1
+# Checks that the model's JSON answer matches the schema we asked for.
+jsonschema==4.25.1
 # Span helper in infrastructure/observability.py. It does nothing until Phoenix is set up.
 opentelemetry-api==1.44.0
 
