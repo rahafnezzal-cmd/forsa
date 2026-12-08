@@ -101,7 +101,8 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 - All 1,000 raw rows: 900 opportunities (800 single, 100 with two posts), 10 with a conflict (5 `fee_sar`, 5 `deadline_date`), every source ID covered, same IDs on a second run.
 
 **Evidence**
-- Files: `backend/app/data/grouping.py`, `backend/app/text.py` (commit pending)
+- Files: `backend/app/data/grouping.py`, `backend/app/text.py`
+- Commit: `8d34389` Implement group_announcements
 
 ---
 
@@ -125,3 +126,6 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 - All checks for finished blocks (prepare, repository, grouping, extraction, clock, availability) → 306 passed
 - `python -m app.data.prepare` twice → 1000 announcements → 900 opportunities, 0 set aside; same SHA-256 both runs.
 - Running server: `GET /ready` → storage true, application false (workflow not written yet, expected); `GET /api/v1/opportunities/OPP-0081` → 200 with details.
+
+**Evidence**
+- Commit: `31110f3` Implement prepare and OpportunityRepository with a JSON store
