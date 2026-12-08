@@ -27,16 +27,275 @@ application_is_ready(deps) -> bool
 
 Check: the 24 cases in evals/ (python -m evals.run_eval) and
 checks/test_workflow_contract.py.
+
+Design (Rahaf's choice: several agents, centralized; see backend/DESIGN.md)
+------
+1. read_request (model) turns the Arabic query + form into SearchFilters.
+   A query/form conflict -> needs_info, before any search.
+2. Coordinator agent loop (at most 2 searches, 1 verification):
+   searcher agent (search tool -> shortlist) and verifier agent
+   (details + deadline tools -> up to 3 picks with an Arabic reason).
+3. Code builds each Recommendation from the data (never from model text),
+   adds caveats for what is unknown, and validate_recommendations checks them.
+If an agent fails or time runs short, the code takes the step itself
+(the tool ranking), so one bad model answer does not lose the search.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
+import time
+from typing import Any
+
+from .agents.common import AgentFailure, Clock
+from .agents.coordinator import MAX_SEARCHES, Coordinator
+from .agents.searcher import SHORTLIST, Searcher
+from .agents.verifier import MAX_PICKS, Verifier
 from .infrastructure.dependencies import AppDependencies
-from .schemas import DiscoveryRequest, DiscoveryResponse
+from .infrastructure.errors import EvidenceValidationError, WorkflowTimeoutError
+from .llm.client import ModelClient
+from .models import Candidate, SearchFilters
+from .schemas import DiscoveryRequest, DiscoveryResponse, EligibilityStatus, Recommendation
+from .tools import candidate_summary
+from .understanding.request_reading import read_request
+from .validation import validate_recommendations
+
+logger = logging.getLogger(__name__)
+
+# --- words the user reads -------------------------------------------------------
+
+FIELD_WORDS = {
+    "cities": "المدينة", "opportunity_types": "نوع الفرصة", "delivery_modes": "طريقة الحضور",
+    "max_budget_sar": "حد الرسوم", "max_duration_days": "المدة", "available_from": "تاريخ البداية",
+    "available_to": "تاريخ النهاية",
+}
+UNKNOWN_WORDS = {
+    "fee_sar": "الإعلان لا يذكر الرسوم، فلا نعرف هل هي ضمن حدّك.",
+    "required_skills": "الإعلان لا يذكر المهارات المطلوبة.",
+    "city": "الإعلان لا يذكر المدينة بوضوح.",
+    "start_date": "الإعلان لا يذكر تاريخ البداية.",
+    "end_date": "الإعلان لا يذكر تاريخ النهاية.",
+    "duration_days": "الإعلان لا يذكر مدة الفرصة.",
+    "delivery_mode": "الإعلان لا يذكر طريقة الحضور.",
+    "opportunity_type": "الإعلان لا يذكر نوع الفرصة بوضوح.",
+    "physical_attendance_required": "الإعلان لا يوضح هل الحضور الشخصي مطلوب.",
+}
+MISSING_PROFILE_WORDS = {"skills": "لم تذكر مهاراتك في ملفك، والفرصة تتطلب مهارات محددة."}
+AVAILABILITY_UNKNOWN = "لم يُذكر في الإعلان هل التسجيل مفتوح؛ تأكد من الجهة المنظمة."
+
+
+# --- the reply ------------------------------------------------------------------
+
+def caveats_for(c: Candidate) -> list[str]:
+    """What is uncertain about a candidate, in words. Written by code from the rules' results."""
+    notes = []
+    if c.availability.state == "unknown":
+        notes.append(AVAILABILITY_UNKNOWN)
+    notes += [UNKNOWN_WORDS.get(f, f"معلومة غير مذكورة في الإعلان: {f}") for f in c.constraints.unknowns]
+    notes += [MISSING_PROFILE_WORDS.get(f, f"معلومة ناقصة في ملفك: {f}") for f in c.constraints.missing_profile_fields]
+    if c.opportunity.conflicts:
+        notes.append("الإعلانات المنشورة عن هذه الفرصة تختلف في بعض التفاصيل؛ تأكد منها لدى الجهة المنظمة.")
+    return list(dict.fromkeys(notes))
+
+
+def default_reason(c: Candidate) -> str:
+    title = c.opportunity.value("title")
+    return f"«{title}» تطابق موضوع بحثك واجتازت شروط طلبك."
+
+
+def build_recommendation(c: Candidate, reason: str, top_score: float) -> Recommendation:
+    o = c.opportunity
+    deadline = o.value("deadline_instant") or o.value("deadline_date")
+    caveats = caveats_for(c)
+    certain = c.availability.state == "open" and c.constraints.verdict == "fits" and not caveats
+    return Recommendation(
+        opportunity_id=o.opportunity_id,
+        title=o.value("title"),
+        opportunity_type=o.value("opportunity_type"),
+        location=o.value("city"),
+        delivery_mode=o.value("delivery_mode"),
+        deadline=deadline.isoformat() if deadline else None,
+        application_status=c.availability.state,
+        eligibility_status=EligibilityStatus.CONFIRMED if certain else EligibilityStatus.UNCERTAIN,
+        reason=reason.strip() or default_reason(c),
+        caveats=caveats,
+        source_ids=list(o.source_ids),
+        relevance_score=round(100 * c.score / top_score, 1) if top_score > 0 else None,
+        next_action=f"قدّم قبل {deadline.isoformat()[:10]}" if deadline else "تأكد من موعد التقديم لدى الجهة المنظمة",
+    )
+
+
+def no_match_message(filters: SearchFilters) -> str:
+    asked = "، ".join(filters.readable) or "طلبك"
+    return (f"لم نجد فرصة مفتوحة للتسجيل تطابق: {asked}. "
+            "جرّب موضوعًا أعم أو خفّف أحد الشروط (المدينة، النوع، الرسوم، التواريخ).")
+
+
+# --- the run --------------------------------------------------------------------
+
+class Run:
+    """One request, start to finish. Synchronous: it runs in a worker thread."""
+
+    def __init__(self, request: DiscoveryRequest, deps: AppDependencies) -> None:
+        self.request, self.deps = request, deps
+        s = deps.settings
+        self.llm = ModelClient(s.openrouter_api_key, s.model, s.model_timeout_seconds)
+        self.clock = Clock(s.workflow_timeout_seconds - 3, s.model_timeout_seconds)
+
+    def trace(self, step: str, component: str, outcome: str, started: float, ids: list[str] | None = None) -> None:
+        self.deps.tracer.emit(request_id=self.request.request_id, step=step, component=component, outcome=outcome,
+                              elapsed_ms=(time.perf_counter() - started) * 1000, evidence_ids=ids)
+
+    def reply(self, **fields: Any) -> DiscoveryResponse:
+        return DiscoveryResponse(request_id=self.request.request_id, **fields)
+
+    def go(self) -> DiscoveryResponse:
+        r = self.request
+        started = time.perf_counter()
+        filters = read_request(r.query, r.profile, r.constraints, self.llm, r.constraint_resolution)
+        self.trace("read_request", "reader", "conflict" if filters.conflicts else "success", started)
+
+        if filters.conflicts:
+            return self.reply(
+                status="needs_info",
+                message="طلبك المكتوب يختلف عن اختياراتك في النموذج. أيهما نعتمد؟",
+                missing_fields=filters.conflicts,
+                missing_explanations=[f"{FIELD_WORDS.get(f, f)}: النص يقول شيئًا والنموذج يقول شيئًا آخر."
+                                      for f in filters.conflicts],
+                interpreted_filters=filters.readable,
+                constraint_conflict=True,
+            )
+
+        chosen, pool = self.coordinate(filters)
+        if not chosen:
+            return self.reply(status="no_match", message=no_match_message(filters),
+                              interpreted_filters=filters.readable)
+
+        top_score = max((c.score for c, _ in chosen), default=0)
+        recs = [build_recommendation(c, reason, top_score) for c, reason in chosen]
+        started = time.perf_counter()
+        try:
+            recs = validate_recommendations(recs, pool)
+        except EvidenceValidationError:
+            self.trace("validate", "validation", "rejected", started)
+            raise  # never loosen validation: the server answers with an error code
+        self.trace("validate", "validation", "success", started, [s for x in recs for s in x.source_ids])
+        found = {1: "وجدنا فرصة واحدة", 2: "وجدنا فرصتين"}.get(len(recs), f"وجدنا {len(recs)} فرص")
+        return self.reply(status="ok", message=f"{found} تناسب طلبك.",
+                          recommendations=recs, interpreted_filters=filters.readable)
+
+    # -- the coordinator loop ------------------------------------------------------
+
+    def coordinate(self, filters: SearchFilters) -> tuple[list[tuple[Candidate, str]], list[Candidate]]:
+        """([(candidate, reason)] up to 3, every candidate this request found)."""
+        r, deps = self.request, self.deps
+        coordinator = Coordinator(self.llm)
+        searcher = Searcher(self.llm, deps.repository, r.profile, deps.now)
+        verifier = Verifier(self.llm, deps.repository, deps.now)
+
+        pool: dict[str, Candidate] = {}
+        shortlist: list[Candidate] = []
+        words: str | None = None
+        hint = ""
+        searches = 0
+
+        while True:
+            # -- searcher: run the tool, then keep what is on topic
+            started = time.perf_counter()
+            results = searcher.run_tool(filters, words)
+            searches += 1
+            for c in results:
+                pool.setdefault(c.opportunity.opportunity_id, c)
+            shortlist = self.keep(searcher, filters.topic, results, hint)
+            self.trace(f"search_{searches}", "searcher", f"{len(results)} found, {len(shortlist)} kept", started,
+                       [s for c in shortlist for s in c.opportunity.source_ids])
+
+            # -- coordinator: what next?
+            can_search = searches < MAX_SEARCHES
+            allowed = (["verify"] if shortlist else ["finish"]) + (["search"] if can_search else [])
+            step, words = self.decide(coordinator, allowed, filters, results, shortlist, searches)
+            if step == "search":
+                hint = f"Searched again with: {words}" if words else ""
+                continue
+            if step == "finish" or not shortlist:
+                return [], list(pool.values())
+            break
+
+        # -- verifier: evidence for the shortlist, then up to 3 picks with a reason
+        return self.verify(verifier, filters, shortlist, list(pool.values())), list(pool.values())
+
+    def keep(self, searcher: Searcher, topic: str, results: list[Candidate], hint: str) -> list[Candidate]:
+        if not results:
+            return []
+        fallback = results[:SHORTLIST]
+        if not self.clock.room_for_a_call():
+            return fallback
+        try:
+            ids, note = searcher.shortlist(topic, results, hint)
+        except AgentFailure as exc:
+            logger.warning("searcher failed (%s); using the tool ranking", type(exc).__name__)
+            return fallback
+        if not ids:
+            logger.info("searcher kept none of %d results: %s", len(results), note[:200])
+        by_id = {c.opportunity.opportunity_id: c for c in results}
+        kept = [by_id[i] for i in ids if i in by_id]
+        # Rahaf's choice: the closest topic match first, so keep the tool's score order.
+        return sorted(kept, key=results.index)
+
+    def decide(self, coordinator: Coordinator, allowed: list[str], filters: SearchFilters,
+               results: list[Candidate], shortlist: list[Candidate], searches: int) -> tuple[str, str | None]:
+        if len(allowed) == 1 or not self.clock.room_for_a_call():
+            return allowed[0], None
+        started = time.perf_counter()
+        state = {
+            "user_request": self.request.query,
+            "understood_as": filters.readable,
+            "searches_done": searches,
+            "last_results": [{"opportunity_id": c.opportunity.opportunity_id, "title": c.opportunity.value("title"),
+                              "score": c.score} for c in results],
+            "kept_by_searcher": [c.opportunity.opportunity_id for c in shortlist],
+        }
+        try:
+            step, words = coordinator.decide(allowed, state)
+        except AgentFailure as exc:
+            logger.warning("coordinator failed (%s); taking %s", type(exc).__name__, allowed[0])
+            step, words = allowed[0], None
+        self.trace(f"decide_{searches}", "coordinator", step, started)
+        return step, words
+
+    def verify(self, verifier: Verifier, filters: SearchFilters, shortlist: list[Candidate],
+               pool: list[Candidate]) -> list[tuple[Candidate, str]]:
+        by_id = {c.opportunity.opportunity_id: c for c in shortlist}
+        fallback = [(c, default_reason(c)) for c in shortlist[:MAX_PICKS]]
+        if not self.clock.room_for_a_call():
+            return fallback
+        started = time.perf_counter()
+        try:
+            picks = verifier.pick(self.request.query, filters.readable, pool, list(by_id))
+        except AgentFailure as exc:
+            logger.warning("verifier failed (%s); using the shortlist order", type(exc).__name__)
+            self.trace("verify", "verifier", "fallback", started)
+            return fallback
+        chosen = [(by_id[p["opportunity_id"]], p["reason"]) for p in picks if p["opportunity_id"] in by_id]
+        # Closest topic match first (Rahaf's choice), whatever order the verifier gave.
+        order = list(by_id)
+        chosen.sort(key=lambda pair: order.index(pair[0].opportunity.opportunity_id))
+        self.trace("verify", "verifier", f"{len(chosen)} picked", started,
+                   [s for c, _ in chosen for s in c.opportunity.source_ids])
+        return chosen[:MAX_PICKS] or fallback
 
 
 async def discover(request: DiscoveryRequest, deps: AppDependencies) -> DiscoveryResponse:
-    raise NotImplementedError("discover")
+    limit = deps.settings.workflow_timeout_seconds
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(Run(request, deps).go), timeout=limit)
+    except asyncio.TimeoutError as exc:
+        raise WorkflowTimeoutError(f"discover ran past {limit} s") from exc
 
 
 def application_is_ready(deps: AppDependencies) -> bool:
-    return False
+    s = deps.settings
+    try:
+        return bool(s.openrouter_api_key and s.model and deps.repository.is_ready())
+    except Exception:
+        return False

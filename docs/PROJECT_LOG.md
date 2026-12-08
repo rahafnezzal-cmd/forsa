@@ -204,3 +204,25 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 **Check results (actually run)**
 - `python -m pytest checks/test_tools.py checks/test_validation.py` → 16 + 26 passed
 - `python -m pytest checks` → 448 passed, 9 failed; all 9 in `test_workflow_contract.py` (step 9 not written yet).
+
+---
+
+## 2026-12-08: Day 3, step 9 (design layer: workflow)
+
+**What was built**
+- `backend/app/workflow.py`: `discover` runs `read_request`, returns `needs_info` on a query/form conflict, then a centralized multi-agent loop, builds recommendations from the data, validates them, and answers `ok` or `no_match`. The whole run is in a worker thread under `workflow_timeout_seconds`. `application_is_ready` = key + model set + store ready. Code written by Claude at Rahaf's request. `[Claude-suggested]`
+- `backend/app/agents/` (new): `common.py` (one schema-checked model call per agent turn, safety text, time budget), `coordinator.py`, `searcher.py`, `verifier.py`. `[Claude-suggested]`
+- `backend/DESIGN.md`: shape, steps, tools per agent, stop rules, traces, known limits. `[Claude-suggested]` from Rahaf's decisions.
+
+**Decisions and why**
+- Design: several agents, centralized (coordinator + searcher + verifier). Chosen by Rahaf `[Rahaf]` after the trade-offs (speed, cost, repeatability, debugging) were laid out.
+- Ranking: the closest topic match first, even when its registration status is unknown (shown as `uncertain` with a caveat). Chosen by Rahaf `[Rahaf]`.
+- Agents only choose and explain: the IDs they may name are an `enum` of this request's tool results; title, city, mode, deadline and sources are copied from the data by code; caveats are written by code from the rules' unknowns.
+- The coordinator is offered only the steps valid in the current state; at most 2 searches and 1 verification. An agent failure falls back to the code's ranking; `read_request` failure and validation failure stay errors (validation is never loosened).
+- The searcher may keep none of the results; that is respected (→ `no_match` or another search).
+
+**Check results (actually run)**
+- `python -m pytest checks` → 461 passed (all blocks, including `test_workflow_contract.py`).
+- `python -m evals.run_eval --only DEV-01` (live model) → PASS: `ok` with SRC-0370 (uncertain) and SRC-0081, about 32 s.
+- Running server: `GET /ready` → `ready` (storage true, application true).
+- Full 24-case eval not run yet (step 10).
