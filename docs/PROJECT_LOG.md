@@ -20,11 +20,12 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 - README design sections left empty on purpose: they are Rahaf's system design work for this step.
 
 **Problems and how they were solved**
-- Git is not installed on the machine → open; Rahaf to install Git before the first commit.
+- Git is not installed on the machine → solved: Rahaf installed Git 2.56.1, set her Git identity, repo initialised on `main`. `[Rahaf]`
 
-**Not yet verified**
-- The example script has not been run in this session.
+**Verified**
+- `python examples/openrouter_example.py` run from the project root: the model replied "Hello! 👋 How can I assist you today?", so the API key and model in `.env` work.
+- `.env` is ignored by Git (checked with `git status --ignored`).
 
 **Evidence**
 - Files: `README.md`, `docs/PROJECT_LOG.md`, `.gitignore`, `requirements.txt`, `examples/openrouter_example.py`
-- Commits: none yet (Git not installed).
+- Commits: `438cfa4` Initial project setup.
