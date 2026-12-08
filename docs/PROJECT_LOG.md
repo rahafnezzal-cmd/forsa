@@ -184,3 +184,23 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 **Check results (actually run)**
 - `python -m pytest checks/test_retrieval.py` → 22 passed
 - Real store: «بايثون» → «مقدمة في Python»; «باور بي آي» → «لوحات Power BI»; DEV-03 query → «استعلامات SQL للبيانات»; «رحلات فضائية إلى المريخ» → no result.
+
+---
+
+## 2026-12-08: Day 3, step 8b (blocks: tools + validation)
+
+**What was built**
+- `backend/app/tools.py`: `search_opportunities` runs availability → constraints → `search` and returns JSON-ready dicts with the documented keys (plus `missing_profile_fields`). Not registrable or `fails` → left out; `unknown` kept and labelled. `find_candidates` does the same work but returns `Candidate` objects for the workflow. `get_opportunity_details` gives each settled fact with its quote and the `source_id` it was quoted from, refuses IDs outside this search's candidates, and leaves unknown facts out. `check_deadline` wraps availability. Code written by Claude at Rahaf's request. `[Claude-suggested]`
+- `backend/app/validation.py`: `validate_recommendations` rejects invented IDs, foreign or invented source IDs, title/location/mode/deadline that differ from the settled facts (None where the data is silent), duplicates, more than 3, closed/passed candidates, and unknown availability not shown as `uncertain` with a caveat. Code written by Claude at Rahaf's request. `[Claude-suggested]`
+
+**Decisions and why**
+- Validation adds one rule, stricter than the spec, never looser: a candidate that fails a constraint is never shown, and one with `unknown` constraints (e.g. fee not stated) must be `uncertain` with a caveat; "confirmed" would claim what the data does not say.
+- Ranking in tools: topic score first; on a tie, `fits` before `unknown`, then `open` before `unknown` availability.
+- No topic words (e.g. «ورشة في جدة») → no ranking; the filters alone decide.
+
+**Open point for step 9**
+- DEV-01 by hand (topic «إدارة مشروع صغير», city مكة المكرمة): tools return OPP-0370 (SRC-0370, availability unknown, score 47.4) first, then OPP-0081 (SRC-0081, open, 43.4). The eval accepts SRC-0081 and lists SRC-0370 as uncertain. The workflow must decide how certainty and topic score combine when it picks the top 3.
+
+**Check results (actually run)**
+- `python -m pytest checks/test_tools.py checks/test_validation.py` → 16 + 26 passed
+- `python -m pytest checks` → 448 passed, 9 failed; all 9 in `test_workflow_contract.py` (step 9 not written yet).
