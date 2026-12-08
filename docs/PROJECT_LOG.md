@@ -81,3 +81,47 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 - `python -m pytest checks/test_extraction.py` → 114 passed
 - `python -m pytest checks/test_clock.py checks/test_availability.py` → 95 passed
 - All 1,000 raw rows: 0.06 s, 0 quotes missing from their text, 0 warnings.
+
+---
+
+## 2026-12-08: Day 3, step 4 (block: grouping)
+
+**What was built**
+- `backend/app/data/grouping.py`: `group_announcements` groups announcements into opportunities and settles one value per field. `[Rahaf]`
+- `backend/app/text.py`: `normalize_arabic` (أ/إ/آ→ا, ة→ه, ى→ي, no tashkeel or tatweel), shared with search later. `[Rahaf]`
+
+**Decisions and why**
+- Same opportunity = same normalized organizer + same normalized title. Same title alone is not enough (two organizers can share a title); same organizer alone is not enough. Confirmed `[Rahaf]`.
+- An announcement with no organizer or no title stays on its own: without both, a repost cannot be proven. Confirmed `[Rahaf]`.
+- Disagreeing values: the later post is an update and wins, unless a post says «تظهر هنا معلومة مختلفة عن الرسوم / عن موعد التقديم» → the field becomes a conflict (no value, both values in `conflict_values`). Never pick a side.
+- Opportunity ID comes from the earliest source ID (`OPP-xxxx`), so it is stable across runs.
+
+**Check results (actually run)**
+- `python -m pytest checks/test_grouping.py checks/test_extraction.py checks/test_clock.py checks/test_availability.py` → 287 passed
+- All 1,000 raw rows: 900 opportunities (800 single, 100 with two posts), 10 with a conflict (5 `fee_sar`, 5 `deadline_date`), every source ID covered, same IDs on a second run.
+
+**Evidence**
+- Files: `backend/app/data/grouping.py`, `backend/app/text.py` (commit pending)
+
+---
+
+## 2026-12-08: Day 3, step 5 (blocks: prepare + repository)
+
+**What was built**
+- `backend/app/data/store.py` (new): saves opportunities to JSON and reads them back with the same types (dates as `{"$date": …}`, datetimes as `{"$datetime": …}`, sets as sorted lists). One file for both directions so they cannot drift apart. `[Claude-suggested]`
+- `backend/app/data/prepare.py`: `prepare` reads the raw CSV as written, extracts, sets aside rows with no title or type (with the reason), groups, and writes `data/prepared/store.json`. Code written by Claude at Rahaf's request. `[Claude-suggested]`
+- `backend/app/repository.py`: `OpportunityRepository` loads the store once; `is_ready()` is False (never raises) when the store is missing or broken; `get_details` fills the details page from the settled facts. Code written by Claude at Rahaf's request. `[Claude-suggested]`
+- `data/prepared/store.json` generated (must be committed for Day 5).
+
+**Decisions and why**
+- One JSON file, sorted keys, written to a temporary file then renamed: same input gives a byte-identical file, and a crash never leaves half a store.
+- `evidence_version` = SHA-256 of the raw CSV, so a details page shows which data it came from.
+- `deadline` shows `deadline_instant` when there is one, else `deadline_date`. `cost` stays None when the fee is unknown (unknown fee ≠ free).
+- Conflicts become Arabic sentences in `data_warnings` (e.g. different fees → «تأكد من الرسوم لدى الجهة المنظمة»), never a field name.
+- Set-aside rule (no title / no type) hits no row today; it exists so a bad row stays visible instead of silently disappearing.
+
+**Check results (actually run)**
+- `python -m pytest checks/test_prepare.py checks/test_repository.py` → 18 passed
+- All checks for finished blocks (prepare, repository, grouping, extraction, clock, availability) → 306 passed
+- `python -m app.data.prepare` twice → 1000 announcements → 900 opportunities, 0 set aside; same SHA-256 both runs.
+- Running server: `GET /ready` → storage true, application false (workflow not written yet, expected); `GET /api/v1/opportunities/OPP-0081` → 200 with details.
