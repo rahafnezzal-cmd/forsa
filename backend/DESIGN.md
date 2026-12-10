@@ -46,9 +46,27 @@ Guardrails: every agent answers a JSON schema built for that call; the IDs it ma
 
 ## What I trace
 
-`deps.tracer` writes one line per step, with the `request_id`, elapsed time and the `source_id`s involved: `read_request` (success / conflict), `search_N` (found, kept), `decide_N` (the coordinator's choice), `verify` (picked / fallback), `validate` (success / rejected). Phoenix spans come on Day 4.
+`deps.tracer` writes one line per step, with the `request_id`, elapsed time and the `source_id`s involved: `read_request` (success / conflict), `search_N` (found, kept), `decide_N` (the coordinator's choice), `verify` (picked / fallback), `validate` (success / rejected).
+
+Phoenix spans (Day 4; the model is called with `httpx`, so `FURSAH_PHOENIX_INSTRUMENT=none` and every span is our own). All nest under `POST /api/v1/discover`:
+
+| Span | Kind | Key attributes | Grader that reads it |
+|---|---|---|---|
+| `llm.complete` | LLM | prompt, answer, model, `llm.token_count.*`, retries | `cost.llm_calls` |
+| `reader.read_request` | CHAIN | query in, `reader.topic`, `reader.cities`, `reader.max_budget_sar`, dates, conflicts | `reader.constraints` |
+| `tool.search_opportunities` | TOOL | `tool.name`, arguments, `search.source_ids` after the rules | `rules.no_excluded`, `search.recall` |
+| `agent.searcher` | AGENT | `searcher.kept_source_ids` | `agent.searcher_keeps`, `workflow.no_lost_results` |
+| `agent.coordinator` | AGENT | allowed steps, chosen step, other words, fallback | — (read in traces) |
+| `agent.verifier` | AGENT | IDs, how many reasons came back | — |
+| `validation.recommendations` | GUARDRAIL | sources, `validation.passed` | `answer.grounded` |
+
+Profile data is not put on spans; the prompt on `llm.complete` holds the user's query (Phoenix runs locally only).
 
 ## Known limits
+
+- Day 4 eval (24 shared cases × 3 runs, live model): 71/72 runs pass, pass^3 23/24. The one failure (DEV-04, 1 run of 3): the search found «قراءة التقارير المالية» for «القراءة مع الأطفال», probably because the model read the topic as «القراءة» only; the trace was not saved, so this is not confirmed. Logged as model variance, not fixed case by case.
+- The model sometimes returns malformed JSON (an echo of the input, or a cut-off answer). The reader asks once more; the agents fall back to the code's ranking or template reasons.
+- Search requires the title to name at least half of the topic words. This fits this data (titles are topic names) but may miss an announcement whose title uses other words for the same topic.
 
 - Search is keywords (BM25) with a small alias table (بايثون → Python, …). Embeddings were the first choice but OpenRouter refused them under the account's data policy; to revisit with the instructor.
 - Most announcements do not state required skills, so most results are `uncertain`.

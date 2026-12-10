@@ -268,3 +268,39 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 **Open points**
 - Day 4 note: DEV-16 labels SRC-0320/0321 as `date_conflict`, but grouping treats the later post as an update.
 - Ask the instructor about the OpenRouter privacy setting (embeddings returned 404).
+
+---
+
+## 2026-12-10: Day 4 (2.2 tracing, 2.3 graders, 2.4 diagnose and fix) and README polish
+
+**What was built** (code written by Claude at Rahaf's request, `[Claude-suggested]`)
+- Relevance shown in the UI («الملاءمة») is now topic coverage (title word 1, text word 0.7), capped at 85% for uncertain results; before, the first result always showed 100% (commit `b77e9f5`).
+- 2.2: custom spans (model called with httpx → `FURSAH_PHOENIX_INSTRUMENT=none`): `llm.complete` (prompt, answer, tokens, retries), `reader.read_request`, `tool.search_opportunities`, `agent.searcher`, `agent.coordinator`, `agent.verifier`, `validation.recommendations`. Table in `backend/DESIGN.md`. Phoenix itself was not installed or opened yet; spans were read in memory by `run_eval`.
+- 2.3: 8 graders added in `backend/evals/graders.py`: `reader.constraints`, `rules.no_excluded`, `search.recall`, `agent.searcher_keeps`, `workflow.no_lost_results`, `answer.uncertain_flagged`, `answer.grounded`, `cost.llm_calls`. No LLM judge yet.
+- Team cases `backend/evals/team_cases.jsonl` (labelled before running): TEAM-01 city conflict → `needs_info`, TEAM-02 budget conflict → `needs_info`, TEAM-03 chess (no announcement mentions it; checked with grep) → `no_match`.
+- Team-defined check (controlled failure): DEV-01 with a deliberately wrong key → `status: error`, a user-level message, no key and no traceback in the output.
+- README.md / README.ar.md: "How my build works" section (flow diagram, design principles, eval numbers).
+
+**Diagnose and fix (2.4): rules, not cases**
+| Failure seen in the graders/trace | Rule fixed |
+|---|---|
+| DEV-01 → `no_match` although the searcher kept SRC-0081: a second search kept nothing and replaced the first shortlist | Another search may add to the shortlist, never remove from it |
+| DEV-09: «تصميم رسائل صحية» for «تصميم هوية مبسطة» (one title word + one text word) | The title must name at least half of the topic words (checked first: no labelled acceptable/uncertain source of the 24 cases is lost) |
+| DEV-05: a re-search with other words returned «رسائل صحية» for «الكتابة العربية» | Results of other words must still cover the user's own topic |
+| DEV-12, DEV-19 → `error`: the reader's answer was malformed JSON | read_request asks once more on a malformed answer (one call when the answer is valid) |
+| DEV-16 → `needs_info`: «قبل منتصف نوفمبر» read as 11-14 vs the form's 11-15 (seen in 1 of 4 live reads) | Query and form dates ≤ 3 days apart are the same request; the form's date is kept |
+
+**Eval results (actually run, live model, `--repeats 3`)**
+| Run | Shared cases (24 × 3) | pass^3 | Team cases (3 × 3) |
+|---|---|---|---|
+| Step 10 baseline (old graders) | 66/72 | 20/24 | — |
+| Day 4 baseline (new graders + DEV-01 fix) | 67/72 | 19/24 | 3/3 (1 run) |
+| After the 4 rule fixes | **71/72** | **23/24** | **9/9** |
+Remaining failure: DEV-04 run 1, `search.recall`: found «قراءة التقارير المالية» for «القراءة مع الأطفال»; probably the model read the topic as «القراءة» only (not confirmed: no saved trace).
+
+**Check results (actually run)**
+- `python -m pytest checks` → 461 passed after every change.
+
+**Open points**
+- Run Phoenix (`pip install -r requirements-observability.txt`, `phoenix serve`) and show a trace to the instructor (2.2 hand-in).
+- 2.1 audit template not filled yet. An LLM judge for the wording of `reason` is not written.

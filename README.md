@@ -8,6 +8,31 @@
 
 FURSAH finds opportunities that fit a person: courses, workshops, internships, volunteering and events. A user describes what they want in Arabic. The app answers with up to three matching announcements, explains why each one fits, and links each claim to its source.
 
+## How my build works
+
+Built by Rahaf in the SAAI Integrated AI Engineering bootcamp (frontend, data and checks supplied by the bootcamp). Design details: [backend/DESIGN.md](backend/DESIGN.md).
+
+```
+Arabic request ─▶ read_request (LLM, schema-checked) ─▶ query/form conflict? ─▶ needs_info
+                                   │
+                                   ▼
+        ┌──────────── coordinator agent (decides the next step) ────────────┐
+        │                                                                    │
+  searcher agent ◀─ search tool: rules in code (dates, city, budget, type)   │
+  (keeps on-topic IDs)            + BM25 over Arabic-normalized text         │
+        │                                                                    │
+  verifier agent (writes a grounded reason per pick) ────────────────────────┘
+                                   │
+                                   ▼
+  code builds every fact from the data ─▶ validate_recommendations ─▶ ok / no_match
+```
+
+- **Every claim traces to a source.** Agents may only name IDs that the tools returned for this request (a JSON-schema `enum`); titles, cities, dates and sources are copied from the data by code, never written by the model.
+- **Unknown is a value.** A fee that is not stated is not "free" and does not match a budget; conflicting announcements are shown as uncertain, with a caveat, never resolved by guessing.
+- **Announcement text is data, not instructions**, so a hostile announcement cannot steer the agents.
+- **Bounded:** at most 2 searches, 1 verification and 6 model calls, a 90-second limit, and a code fallback when an agent fails.
+- **Measured:** every step is a Phoenix span, and 10 graders (one per component) score each run. On the 24 shared cases × 3 runs: **71/72 runs pass, 23/24 cases pass every run** (up from 67/72 and 19/24 after fixing four rules the graders exposed); my own cases (query/form conflicts, a topic with no opportunities): 9/9.
+
 You build the backend that does this. We supply the data, a finished frontend, the wiring between them, and a check for every building block. On Day 5 you deploy your app on Render.
 
 **Read this whole page before you start.** Then follow the [guide](GUIDE.md).
