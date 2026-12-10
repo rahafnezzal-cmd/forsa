@@ -226,3 +226,45 @@ Tags: `[Rahaf]` written by Rahaf · `[Claude-suggested]` suggested by an AI assi
 - `python -m evals.run_eval --only DEV-01` (live model) → PASS: `ok` with SRC-0370 (uncertain) and SRC-0081, about 32 s.
 - Running server: `GET /ready` → `ready` (storage true, application true).
 - Full 24-case eval not run yet (step 10).
+
+---
+
+## 2026-12-10: Step 10 (eval + fixes) and Day 5 (deploy on Render)
+
+**What was built**
+- Step 10 rule fixes (commit `3ca57fd`), code written by Claude at Rahaf's request `[Claude-suggested]`:
+  - `agents/searcher.py`: re-search words may not widen the topic; a candidate whose fact is unknown on a filter the user asked for is left out (a conflicting fact stays and is shown `uncertain`). Basis: the eval labels `fee_unknown` as excluded.
+  - `agents/verifier.py`: the verifier only writes reasons for the top 3; it no longer drops results.
+  - `workflow.py`: Arabic count forms in the `ok` message.
+- `backend/DESIGN.md` updated for these rules `[Claude-suggested]`.
+- Deployed on Render `[Rahaf]` (with step-by-step prompts from Claude, and Claude in the browser doing the dashboard steps):
+  - Backend (Docker web service "forsa"): https://forsa-ith9.onrender.com
+  - Frontend (static site "fursah-web"): https://fursah-web-wfui.onrender.com
+  - Live URLs added at the top of `README.md` and `README.ar.md`.
+
+**Decisions and why**
+- The repo root is `fursah-starter/` itself, so Render's Root Directory is left empty (DEPLOY.md assumes a parent folder).
+- The three extra search fixes (title boilerplate stopwords, majority topic coverage, never drop a full-title match) are postponed: deploy a stable version first.
+
+**Problems and fixes**
+- My mistake while fixing: I inserted `answers_the_request` inside the `Searcher` class; 7 checks failed and one eval run was invalid (50 ERROR runs). Moved the function to module level; since then the eval only runs after all checks pass.
+- `/ready` 503 on Render (`application: false`): no environment variables were saved on the service. Added `OPENROUTER_API_KEY` and `FURSAH_MODEL`, redeployed → 200.
+- Search on Render failed with `FURSAH_MODEL_ERROR` (OpenRouter HTTP 402, insufficient credits): the key on Render belonged to an account with no credits. The key was replaced on Render by Rahaf → search works.
+- Not a bug: a result showing deadline 2026-10-26 is still open, because "today" is fixed to 2026-10-18 (`clock.py`).
+
+**Eval results (actually run, live model)**
+
+| Run | Result |
+|---|---|
+| Before fixes, 1 run | 20/24 PASS (failed: DEV-04, DEV-06, DEV-20, DEV-22) |
+| After fixes, `--repeats 3` | 66/72 runs PASS; pass^3 20/24. DEV-06/20/22 now 3/3. Still unstable: DEV-04 2/3, DEV-09 2/3, DEV-08 1/3, DEV-11 1/3 |
+
+**Check results (actually run)**
+- `python -m pytest checks` → 461 passed.
+- `npm run build` in `frontend/` → built.
+- Render: `GET /health` → 200 `{"status":"ok","service":"fursah-api"}`; `GET /ready` → 200 `ready` (checked by Claude with curl). Frontend URL → 200.
+- Live search on the deployed site («أبحث عن نشاط في استعلامات SQL للبيانات في الأحساء») → 3 results, as reported by Claude in the browser; not run by Claude Code.
+
+**Open points**
+- Day 4 note: DEV-16 labels SRC-0320/0321 as `date_conflict`, but grouping treats the later post as an update.
+- Ask the instructor about the OpenRouter privacy setting (embeddings returned 404).

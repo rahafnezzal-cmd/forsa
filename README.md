@@ -4,6 +4,8 @@
 
 # FURSAH (فرصة)
 
+**Live app:** https://fursah-web-wfui.onrender.com · API: https://forsa-ith9.onrender.com
+
 FURSAH finds opportunities that fit a person: courses, workshops, internships, volunteering and events. A user describes what they want in Arabic. The app answers with up to three matching announcements, explains why each one fits, and links each claim to its source.
 
 You build the backend that does this. We supply the data, a finished frontend, the wiring between them, and a check for every building block. On Day 5 you deploy your app on Render.

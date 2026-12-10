@@ -14,14 +14,16 @@ Why centralized: one place decides, so the loop is easy to bound and to trace. T
 |---|---|---|---|
 | 1 | `read_request` (model, 1 call) | Arabic query, form, profile | `SearchFilters` (schema-checked; cities only from `profile-options.json`) |
 | 2 | code | filters | query/form conflict → **`needs_info`** (asks which side wins), stop |
-| 3 | searcher agent | filters (+ other topic words from the coordinator on a 2nd search) | runs the search tool, keeps ≤ 5 on-topic IDs |
+| 3 | searcher agent | filters (+ other topic words from the coordinator on a 2nd search; they may not widen the topic) | runs the search tool, keeps ≤ 5 on-topic IDs; code first drops any candidate whose fact is unknown on a filter the user asked for |
 | 4 | coordinator agent | request, last results, what the searcher kept | `verify`, `search` (with other words for the same topic), or `finish` |
-| 5 | verifier agent | details + deadline tool results for the shortlist | ≤ 3 IDs, each with a short Arabic reason |
+| 5 | verifier agent | details + deadline tool results for the top 3 of the shortlist | a short Arabic reason per ID; it explains only and never drops a result (code falls back to a default reason) |
 | 6 | code | picks | `Recommendation`s: title, city, mode, deadline, sources copied from the data; caveats written from the rules' `unknown`s |
 | 7 | `validate_recommendations` | recommendations, this request's candidates | **`ok`**, or an error reply if anything is unsupported |
 | — | code | nothing kept / coordinator says `finish` | **`no_match`** with the filters in words |
 
 Ranking (Rahaf's choice): the closest topic match comes first, even when its registration status is unknown; such a result is shown as `uncertain` with a caveat.
+
+Unknown vs filters (step 10): an unknown fact (e.g. fee not stated) never matches a filter the user asked for, so that candidate is left out; a fact with conflicting sources stays and is shown as `uncertain`.
 
 ## Tools
 
