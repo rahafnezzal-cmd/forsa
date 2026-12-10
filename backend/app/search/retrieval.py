@@ -111,6 +111,25 @@ class _BM25:
         return total
 
 
+# Relevance shown to the user: how much of the topic an opportunity covers.
+TITLE_HIT, TEXT_HIT = 1.0, 0.7
+
+
+def topic_coverage(text: str | None, opp: Opportunity) -> float | None:
+    """Share of the topic words found in the opportunity, 0..1.
+
+    A word in the title counts 1, a word only in the text counts 0.7.
+    None when the request has no topic words (then there is nothing to measure).
+    Unlike the BM25 score, this does not depend on the other results.
+    """
+    query = list(dict.fromkeys(tokens(text)))
+    if not query:
+        return None
+    title_words, content_words = (set(f) for f in fields(opp))
+    hits = sum(TITLE_HIT if w in title_words else TEXT_HIT if w in content_words else 0.0 for w in query)
+    return hits / len(query)
+
+
 def search(text: str, candidates: list[Candidate], top_k: int = 10) -> list[Candidate]:
     query = list(dict.fromkeys(tokens(text)))
     if not query or not candidates or top_k <= 0:

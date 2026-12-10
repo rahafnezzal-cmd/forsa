@@ -56,6 +56,7 @@ from .infrastructure.errors import EvidenceValidationError, WorkflowTimeoutError
 from .llm.client import ModelClient
 from .models import Candidate, SearchFilters
 from .schemas import DiscoveryRequest, DiscoveryResponse, EligibilityStatus, Recommendation
+from .search.retrieval import topic_coverage
 from .tools import candidate_summary
 from .understanding.request_reading import read_request
 from .validation import validate_recommendations
@@ -103,7 +104,19 @@ def default_reason(c: Candidate) -> str:
     return f"«{title}» تطابق موضوع بحثك واجتازت شروط طلبك."
 
 
-def build_recommendation(c: Candidate, reason: str, top_score: float) -> Recommendation:
+UNCERTAIN_CAP = 85.0  # an uncertain result never looks like a perfect fit
+
+
+def relevance(c: Candidate, topic: str | None, certain: bool) -> float | None:
+    """0-100: how much of the asked topic this opportunity covers (not a rank among results)."""
+    coverage = topic_coverage(topic, c.opportunity)
+    if coverage is None:
+        return None
+    score = 100 * coverage
+    return round(score if certain else min(score, UNCERTAIN_CAP), 1)
+
+
+def build_recommendation(c: Candidate, reason: str, topic: str | None) -> Recommendation:
     o = c.opportunity
     deadline = o.value("deadline_instant") or o.value("deadline_date")
     caveats = caveats_for(c)
@@ -120,7 +133,7 @@ def build_recommendation(c: Candidate, reason: str, top_score: float) -> Recomme
         reason=reason.strip() or default_reason(c),
         caveats=caveats,
         source_ids=list(o.source_ids),
-        relevance_score=round(100 * c.score / top_score, 1) if top_score > 0 else None,
+        relevance_score=relevance(c, topic, certain),
         next_action=f"قدّم قبل {deadline.isoformat()[:10]}" if deadline else "تأكد من موعد التقديم لدى الجهة المنظمة",
     )
 
@@ -171,8 +184,7 @@ class Run:
             return self.reply(status="no_match", message=no_match_message(filters),
                               interpreted_filters=filters.readable)
 
-        top_score = max((c.score for c, _ in chosen), default=0)
-        recs = [build_recommendation(c, reason, top_score) for c, reason in chosen]
+        recs = [build_recommendation(c, reason, filters.topic) for c, reason in chosen]
         started = time.perf_counter()
         try:
             recs = validate_recommendations(recs, pool)

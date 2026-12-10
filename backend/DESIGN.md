@@ -25,6 +25,8 @@ Ranking (Rahaf's choice): the closest topic match comes first, even when its reg
 
 Unknown vs filters (step 10): an unknown fact (e.g. fee not stated) never matches a filter the user asked for, so that candidate is left out; a fact with conflicting sources stays and is shown as `uncertain`.
 
+Relevance shown to the user (`relevance_score`, «الملاءمة»): the share of the topic words found in the opportunity (title word = 1, text-only word = 0.7), so it does not depend on the other results. An `uncertain` result is capped at 85%, so it never looks like a perfect fit. No topic words → no number. It replaced a score relative to the top result, which always showed the first result as 100% (misleading).
+
 ## Tools
 
 | Agent | Tools | Why |
