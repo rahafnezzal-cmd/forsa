@@ -44,12 +44,14 @@ from ..infrastructure.errors import (
     ModelRateLimitedError,
     ModelTimeoutError,
 )
+from ..infrastructure.observability import start_span
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 MAX_RETRIES = 2            # after the first call: 3 calls at most
 RETRY_WAIT_SECONDS = 0.5   # short, and doubled once: 0.5 s, then 1 s
 RAW_LOG_LIMIT = 500        # characters of a bad answer kept in the log
+SPAN_TEXT_LIMIT = 8000     # characters of prompt/answer kept on a trace span
 
 logger = logging.getLogger(__name__)
 
@@ -83,19 +85,33 @@ class ModelClient:
                 "json_schema": {"name": "answer", "strict": True, "schema": response_schema},
             },
         }
-        # One time limit for the whole call, retries included.
-        deadline = time.monotonic() + self.timeout_seconds
-        for attempt in range(MAX_RETRIES + 1):
-            try:
-                reply = self._post(body, deadline)
-                break
-            except _Retryable as exc:
-                wait = RETRY_WAIT_SECONDS * (2 ** attempt)
-                if attempt == MAX_RETRIES or time.monotonic() + wait >= deadline:
-                    raise ModelExecutionError() from exc
-                logger.warning("Model call failed (%s); retry %d of %d", exc, attempt + 1, MAX_RETRIES)
-                time.sleep(wait)
-        return self._parse(reply, response_schema)
+        # One LLM span per call: the prompt and the answer, never the key or headers.
+        with start_span("llm.complete", **{"openinference.span.kind": "LLM", "llm.model_name": self.model,
+                                           "input.value": json.dumps(messages, ensure_ascii=False)[:SPAN_TEXT_LIMIT],
+                                           "input.mime_type": "application/json"}) as span:
+            # One time limit for the whole call, retries included.
+            deadline = time.monotonic() + self.timeout_seconds
+            for attempt in range(MAX_RETRIES + 1):
+                try:
+                    reply = self._post(body, deadline)
+                    break
+                except _Retryable as exc:
+                    wait = RETRY_WAIT_SECONDS * (2 ** attempt)
+                    if attempt == MAX_RETRIES or time.monotonic() + wait >= deadline:
+                        raise ModelExecutionError() from exc
+                    logger.warning("Model call failed (%s); retry %d of %d", exc, attempt + 1, MAX_RETRIES)
+                    time.sleep(wait)
+            span.set_attribute("llm.retries", attempt)
+            usage = reply.get("usage") if isinstance(reply, dict) else None
+            if isinstance(usage, dict):
+                for key, name in (("prompt_tokens", "prompt"), ("completion_tokens", "completion"),
+                                  ("total_tokens", "total")):
+                    if isinstance(usage.get(key), int):
+                        span.set_attribute(f"llm.token_count.{name}", usage[key])
+            answer = self._parse(reply, response_schema)
+            span.set_attribute("output.value", json.dumps(answer, ensure_ascii=False)[:SPAN_TEXT_LIMIT])
+            span.set_attribute("output.mime_type", "application/json")
+            return answer
 
     def _post(self, body: dict, deadline: float) -> dict:
         remaining = deadline - time.monotonic()

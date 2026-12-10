@@ -43,6 +43,7 @@ If an agent fails or time runs short, the code takes the step itself
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -52,6 +53,7 @@ from .agents.coordinator import MAX_SEARCHES, Coordinator
 from .agents.searcher import SHORTLIST, Searcher
 from .agents.verifier import MAX_PICKS, Verifier
 from .infrastructure.dependencies import AppDependencies
+from .infrastructure.observability import start_span
 from .infrastructure.errors import EvidenceValidationError, WorkflowTimeoutError
 from .llm.client import ModelClient
 from .models import Candidate, SearchFilters
@@ -97,6 +99,28 @@ def caveats_for(c: Candidate) -> list[str]:
     if c.opportunity.conflicts:
         notes.append("الإعلانات المنشورة عن هذه الفرصة تختلف في بعض التفاصيل؛ تأكد منها لدى الجهة المنظمة.")
     return list(dict.fromkeys(notes))
+
+
+def source_ids(candidates: list[Candidate]) -> list[str]:
+    return [s for c in candidates for s in c.opportunity.source_ids]
+
+
+def filter_attributes(filters: SearchFilters) -> dict:
+    """What read_request understood, as span attributes (short values only, no profile data)."""
+    attributes = {
+        "reader.topic": filters.topic,
+        "reader.cities": filters.cities,
+        "reader.opportunity_types": filters.opportunity_types,
+        "reader.delivery_modes": filters.delivery_modes,
+        "reader.conflicts": filters.conflicts,
+        "output.value": "، ".join(filters.readable),
+    }
+    if filters.max_budget_sar is not None:
+        attributes["reader.max_budget_sar"] = float(filters.max_budget_sar)
+    for name in ("available_from", "available_to"):
+        if getattr(filters, name):
+            attributes[f"reader.{name}"] = getattr(filters, name).isoformat()
+    return attributes
 
 
 def default_reason(c: Candidate) -> str:
@@ -165,7 +189,9 @@ class Run:
     def go(self) -> DiscoveryResponse:
         r = self.request
         started = time.perf_counter()
-        filters = read_request(r.query, r.profile, r.constraints, self.llm, r.constraint_resolution)
+        with start_span("reader.read_request", **{"openinference.span.kind": "CHAIN", "input.value": r.query}) as span:
+            filters = read_request(r.query, r.profile, r.constraints, self.llm, r.constraint_resolution)
+            span.set_attributes(filter_attributes(filters))
         self.trace("read_request", "reader", "conflict" if filters.conflicts else "success", started)
 
         if filters.conflicts:
@@ -186,11 +212,15 @@ class Run:
 
         recs = [build_recommendation(c, reason, filters.topic) for c, reason in chosen]
         started = time.perf_counter()
-        try:
-            recs = validate_recommendations(recs, pool)
-        except EvidenceValidationError:
-            self.trace("validate", "validation", "rejected", started)
-            raise  # never loosen validation: the server answers with an error code
+        with start_span("validation.recommendations", **{"openinference.span.kind": "GUARDRAIL",
+                                                          "validation.source_ids": [s for x in recs for s in x.source_ids]}) as span:
+            try:
+                recs = validate_recommendations(recs, pool)
+                span.set_attribute("validation.passed", True)
+            except EvidenceValidationError:
+                span.set_attribute("validation.passed", False)
+                self.trace("validate", "validation", "rejected", started)
+                raise  # never loosen validation: the server answers with an error code
         self.trace("validate", "validation", "success", started, [s for x in recs for s in x.source_ids])
         found = {1: "وجدنا فرصة واحدة", 2: "وجدنا فرصتين"}.get(len(recs), f"وجدنا {len(recs)} فرص")
         return self.reply(status="ok", message=f"{found} تناسب طلبك.",
@@ -214,11 +244,26 @@ class Run:
         while True:
             # -- searcher: run the tool, then keep what is on topic
             started = time.perf_counter()
-            results = searcher.run_tool(filters, words)
             searches += 1
+            arguments = {"topic": filters.topic, "other_words": words}
+            with start_span("tool.search_opportunities", **{
+                    "openinference.span.kind": "TOOL", "tool.name": "search_opportunities",
+                    "input.value": json.dumps(arguments, ensure_ascii=False), "search.round": searches}) as span:
+                results = searcher.run_tool(filters, words)
+                span.set_attribute("search.opportunity_ids", [c.opportunity.opportunity_id for c in results])
+                span.set_attribute("search.source_ids", source_ids(results))
+                span.set_attribute("output.value", json.dumps(
+                    [{"id": c.opportunity.opportunity_id, "score": c.score} for c in results], ensure_ascii=False))
             for c in results:
                 pool.setdefault(c.opportunity.opportunity_id, c)
-            shortlist = self.keep(searcher, filters.topic, results, hint)
+            with start_span("agent.searcher", **{"openinference.span.kind": "AGENT", "search.round": searches,
+                                                  "input.value": filters.topic}) as span:
+                kept = self.keep(searcher, filters.topic, results, hint)
+                span.set_attribute("searcher.kept_ids", [c.opportunity.opportunity_id for c in kept])
+                span.set_attribute("searcher.kept_source_ids", source_ids(kept))
+            # Another search may add to what was kept, never take it away: what an earlier
+            # round kept still fits the request (it once ended in no_match after a good first round).
+            shortlist = list({c.opportunity.opportunity_id: c for c in shortlist + kept}.values())
             self.trace(f"search_{searches}", "searcher", f"{len(results)} found, {len(shortlist)} kept", started,
                        [s for c in shortlist for s in c.opportunity.source_ids])
 
@@ -267,11 +312,18 @@ class Run:
                               "score": c.score} for c in results],
             "kept_by_searcher": [c.opportunity.opportunity_id for c in shortlist],
         }
-        try:
-            step, words = coordinator.decide(allowed, state)
-        except AgentFailure as exc:
-            logger.warning("coordinator failed (%s); taking %s", type(exc).__name__, allowed[0])
-            step, words = allowed[0], None
+        with start_span("agent.coordinator", **{"openinference.span.kind": "AGENT", "coordinator.allowed": allowed,
+                                                 "search.round": searches}) as span:
+            try:
+                step, words = coordinator.decide(allowed, state)
+                span.set_attribute("coordinator.fallback", False)
+            except AgentFailure as exc:
+                logger.warning("coordinator failed (%s); taking %s", type(exc).__name__, allowed[0])
+                step, words = allowed[0], None
+                span.set_attribute("coordinator.fallback", True)
+            span.set_attribute("coordinator.step", step)
+            if words:
+                span.set_attribute("coordinator.words", words)
         self.trace(f"decide_{searches}", "coordinator", step, started)
         return step, words
 
@@ -286,11 +338,13 @@ class Run:
         if not self.clock.room_for_a_call():
             return [(c, default_reason(c)) for c in top]
         started = time.perf_counter()
-        try:
-            reasons = verifier.explain(self.request.query, filters.readable, pool, ids)
-        except AgentFailure as exc:
-            logger.warning("verifier failed (%s); using template reasons", type(exc).__name__)
-            reasons = {}
+        with start_span("agent.verifier", **{"openinference.span.kind": "AGENT", "verifier.ids": ids}) as span:
+            try:
+                reasons = verifier.explain(self.request.query, filters.readable, pool, ids)
+            except AgentFailure as exc:
+                logger.warning("verifier failed (%s); using template reasons", type(exc).__name__)
+                reasons = {}
+            span.set_attribute("verifier.explained", len(reasons))
         self.trace("verify", "verifier", f"{len(reasons)} of {len(top)} explained", started,
                    [s for c in top for s in c.opportunity.source_ids])
         return [(c, reasons.get(c.opportunity.opportunity_id) or default_reason(c)) for c in top]
