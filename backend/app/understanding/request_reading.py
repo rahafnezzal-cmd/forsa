@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import date
 from functools import lru_cache
 from typing import Any
@@ -55,6 +56,7 @@ from ..infrastructure.config import get_settings
 from ..infrastructure.errors import InvalidModelOutputError
 from ..models import SearchFilters
 from ..schemas import SearchConstraints, UserProfile
+from ..text import normalize_arabic
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +106,8 @@ volunteering, event, competition) and fill the JSON schema. Rules:
   «تطوع»=volunteering, «فعالية/لقاء/ملتقى»=event, «مسابقة/هاكاثون/تحدي»=competition.
   «لا أريد ورشة» goes in excluded_types.
 - delivery_modes: «حضوري»=in_person, «عن بُعد/أونلاين/افتراضي»=online, «مدمج/هجين»=hybrid.
-- cities: only from the allowed list, spelled exactly as listed.
+- cities: only cities the request itself names, from the allowed list, spelled exactly as listed.
+  A region name (e.g. الجوف، القصيم) is not a city. No city named -> null.
 - max_budget_sar: the highest fee in Saudi riyals. «مجاني/مجانا» means 0.
 - max_duration_days: the longest duration in days (a week = 7).
 - available_from / available_to: dates as YYYY-MM-DD. Today is {today}.
@@ -122,7 +125,15 @@ def read_request(query: str, profile: UserProfile, constraints: SearchConstraint
     # A malformed answer is a model glitch, not a reading: ask once more before failing.
     for attempt in range(READ_ATTEMPTS):
         try:
-            said = check_answer(llm.complete(messages, schema), schema)
+            said = clean_topic(check_answer(llm.complete(messages, schema), schema))
+            invented = cities_not_named(query, said["cities"])
+            if invented and attempt < READ_ATTEMPTS - 1:
+                # The model once read «الجوف سكاكا» as الجبيل: ask once more, then trust the reading.
+                logger.warning("Request reading: cities the query does not name %s; asking once more", invented)
+                continue
+            if not said["cities"]:
+                # The model missed a city the user wrote word for word: code can read that.
+                said["cities"] = [c for c in catalog_cities() if c not in COMMON_WORD_CITIES and _city_said(query, c)]
             break
         except InvalidModelOutputError:
             if attempt == READ_ATTEMPTS - 1:
@@ -151,6 +162,37 @@ def check_answer(answer: Any, schema: dict) -> dict:
     for key in ("opportunity_types", "excluded_types", "cities", "delivery_modes"):
         said[key] = list(dict.fromkeys(said[key] or []))  # null -> [], no duplicates
     return said
+
+
+# --- keep only what the user said ----------------------------------------------
+
+# Words a model writes when it means "no topic".
+NO_TOPIC = {"null", "none", "n/a", "na", "nil", "-", "لا يوجد", "غير محدد", "لا شيء"}
+# City names that are also everyday words («الخبر» = "the news"): only the model may read them.
+COMMON_WORD_CITIES = {"الخبر"}
+# Short forms people write for a catalog city.
+CITY_ALIASES = {"مكة المكرمة": ["مكه"], "المدينة المنورة": ["المدينه المنوره"], "خميس مشيط": ["خميس مشيط"]}
+
+
+def _city_said(query: str, city: str) -> bool:
+    """The user wrote this city (any spelling the normalizer unifies, with or without «ال»)."""
+    text = " " + re.sub(r"\s+", " ", normalize_arabic(query)) + " "
+    names = [normalize_arabic(city)] + CITY_ALIASES.get(city, [])
+    for name in names:
+        bare = name[2:] if name.startswith("ال") else name
+        if re.search(r"(?<!\w)(?:[وبلف]?(?:ال)?)" + re.escape(bare) + r"(?!\w)", text):
+            return True
+    return False
+
+
+def clean_topic(said: dict) -> dict:
+    """A placeholder topic such as "null" means no topic."""
+    topic = (said.get("topic") or "").strip()
+    return {**said, "topic": "" if topic.lower() in NO_TOPIC else topic}
+
+
+def cities_not_named(query: str, cities: list[str]) -> list[str]:
+    return [c for c in cities if not _city_said(query, c)]
 
 
 # --- merge the query with the form --------------------------------------------

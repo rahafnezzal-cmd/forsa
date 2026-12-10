@@ -304,3 +304,22 @@ Remaining failure: DEV-04 run 1, `search.recall`: found «قراءة التقا�
 **Open points**
 - Run Phoenix (`pip install -r requirements-observability.txt`, `phoenix serve`) and show a trace to the instructor (2.2 hand-in).
 - 2.1 audit template not filled yet. An LLM judge for the wording of `reason` is not written.
+
+---
+
+## 2026-12-10: Live-site testing by Rahaf → two reader fixes
+
+**Found by Rahaf on the deployed site** `[Rahaf]`
+- «الجوف سكاكا» → «الموضوع: null، المدينة: الجبيل»: a placeholder topic shown to the user and a city the query never names.
+- «برسوم لا تتجاوز 100 ريال» → «الموضوع: null» → `no_match`: the word "null" became the search topic.
+- «ورشه عمل ذكاء اصطناعي في الرياض» → `no_match`: correct; no announcement in the 1,000 mentions AI (checked with grep). The data has 31 topics.
+
+**Fixes** (`app/understanding/request_reading.py`, written by Claude, `[Claude-suggested]`)
+- A placeholder topic ("null", "none", "لا يوجد" …) means no topic; the filters alone decide.
+- A city the query does not name → the model is asked once more. The checks require trusting the model's city after that (a fake model in `test_request_reading.py` returns a city absent from its query), so it is not dropped.
+- When the model returns no city but the query names a catalog city word for word, code adds it («الخبر» excluded: it is also an everyday word).
+- Prompt: only cities the request names; a region (الجوف، القصيم) is not a city.
+
+**Check results (actually run)**
+- `python -m pytest checks` → 461 passed.
+- Live reads: «الجوف سكاكا» → المدينة: سكاكا (2 of 2); «برسوم لا تتجاوز 100 ريال» → الرسوم حتى 100 ريال, no topic; «ورشه عمل ذكاء اصطناعي في الرياض» → topic, workshop, الرياض. Full eval not rerun after these fixes.
