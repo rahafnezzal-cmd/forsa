@@ -13,6 +13,7 @@ from typing import Any
 
 from ..models import Candidate, SearchFilters
 from ..schemas import UserProfile
+from ..search.retrieval import tokens
 from ..tools import candidate_summary, find_candidates
 from .common import ask, id_list, obj
 
@@ -33,8 +34,13 @@ class Searcher:
         self.llm, self.repository, self.profile, self.now = llm, repository, profile, now
 
     def run_tool(self, filters: SearchFilters, words: str | None) -> list[Candidate]:
-        topic = (words or "").strip() or filters.topic
-        return find_candidates(self.repository, replace(filters, topic=topic), self.profile, self.now, top_k=SHOWN)
+        # Other words may only narrow or rephrase the user's topic, never widen it: words
+        # that leave no searchable term (e.g. only «برنامج») would match every opportunity
+        # in the city, so the user's own topic is used instead.
+        topic = words if words and tokens(words) else filters.topic
+        found = find_candidates(self.repository, replace(filters, topic=topic), self.profile, self.now,
+                                top_k=len(self.repository.all()))
+        return [c for c in found if answers_the_request(c)][:SHOWN]
 
     def shortlist(self, user_topic: str, results: list[Candidate], hint: str) -> tuple[list[str], str]:
         """(IDs the agent keeps, its note). Asked only when there are results."""
@@ -47,3 +53,19 @@ class Searcher:
         }
         answer = ask(self.llm, ROLE, data, schema)
         return list(dict.fromkeys(answer["keep"])), answer["note"]
+
+
+def answers_the_request(c: Candidate) -> bool:
+    """False when a filter the user asked for depends on a fact the data does not state.
+
+    The tool keeps such candidates as "unknown" (its spec); a recommendation may not:
+    an unknown fee does not match a fee limit (GUIDE §5), and the same holds for a city,
+    a date window, a duration, a type or a mode the user asked for. Two exceptions stay
+    showable as "uncertain" with a caveat:
+    - the fact is stated but announcements disagree (a conflict is uncertain, not absent);
+    - required_skills: the filter comes from the profile, not from the request, and
+      only 38 of 900 announcements state skills at all.
+    """
+    missing = [f for f in c.constraints.unknowns
+               if f != "required_skills" and f not in c.opportunity.conflicts]
+    return not missing

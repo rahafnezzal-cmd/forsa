@@ -265,24 +265,23 @@ class Run:
 
     def verify(self, verifier: Verifier, filters: SearchFilters, shortlist: list[Candidate],
                pool: list[Candidate]) -> list[tuple[Candidate, str]]:
-        by_id = {c.opportunity.opportunity_id: c for c in shortlist}
-        fallback = [(c, default_reason(c)) for c in shortlist[:MAX_PICKS]]
+        # The top 3 of the shortlist are shown, closest topic match first (Rahaf's choice).
+        # Eligibility was decided by the rules in code and topic by the searcher; the
+        # verifier explains, it does not judge again (it once dropped online opportunities
+        # as "not in the city", against the rules).
+        top = shortlist[:MAX_PICKS]
+        ids = [c.opportunity.opportunity_id for c in top]
         if not self.clock.room_for_a_call():
-            return fallback
+            return [(c, default_reason(c)) for c in top]
         started = time.perf_counter()
         try:
-            picks = verifier.pick(self.request.query, filters.readable, pool, list(by_id))
+            reasons = verifier.explain(self.request.query, filters.readable, pool, ids)
         except AgentFailure as exc:
-            logger.warning("verifier failed (%s); using the shortlist order", type(exc).__name__)
-            self.trace("verify", "verifier", "fallback", started)
-            return fallback
-        chosen = [(by_id[p["opportunity_id"]], p["reason"]) for p in picks if p["opportunity_id"] in by_id]
-        # Closest topic match first (Rahaf's choice), whatever order the verifier gave.
-        order = list(by_id)
-        chosen.sort(key=lambda pair: order.index(pair[0].opportunity.opportunity_id))
-        self.trace("verify", "verifier", f"{len(chosen)} picked", started,
-                   [s for c, _ in chosen for s in c.opportunity.source_ids])
-        return chosen[:MAX_PICKS] or fallback
+            logger.warning("verifier failed (%s); using template reasons", type(exc).__name__)
+            reasons = {}
+        self.trace("verify", "verifier", f"{len(reasons)} of {len(top)} explained", started,
+                   [s for c in top for s in c.opportunity.source_ids])
+        return [(c, reasons.get(c.opportunity.opportunity_id) or default_reason(c)) for c in top]
 
 
 async def discover(request: DiscoveryRequest, deps: AppDependencies) -> DiscoveryResponse:

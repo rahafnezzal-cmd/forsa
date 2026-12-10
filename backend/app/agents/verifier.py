@@ -1,9 +1,13 @@
-"""Verifier agent: reads the evidence for the shortlist, picks at most 3, and explains each in Arabic.
+"""Verifier agent: reads the evidence for the chosen opportunities and explains each in Arabic.
 
 Tools it uses: tools.get_opportunity_details (facts with quotes and source_id)
 and tools.check_deadline (can someone still register). The code calls the tools
-for every shortlisted ID and hands the agent their results; the agent answers
-with IDs from that list and a short reason grounded in those facts.
+for every ID and hands the agent their results; the agent answers with one
+reason per ID, grounded in those facts.
+
+It does not choose or drop: the rules in code decided eligibility and the
+searcher decided the topic. An early version let it pick, and it dropped online
+opportunities as "not in the requested city", which the rules allow.
 """
 from __future__ import annotations
 
@@ -11,16 +15,15 @@ from typing import Any
 
 from ..models import Candidate
 from ..tools import check_deadline, get_opportunity_details
-from .common import ask, id_list, obj
+from .common import ask, obj
 
 MAX_PICKS = 3
 
-ROLE = """You are the verifier for FURSAH. For each opportunity you get its facts (each with the exact
-quote from the announcement) and its registration check. Pick at most 3 that best match the user's
-request, best match first; keep the order you were given unless the evidence shows a better match.
-For each pick write `reason`: one or two short Arabic sentences on why it fits the request, using
-ONLY the facts given (never invent a fee, a date, a city or a requirement; if a fact is missing,
-do not mention it as known)."""
+ROLE = """You are the verifier for FURSAH. You get up to 3 opportunities already checked against the
+user's request by the app's rules, each with its facts (and the exact quote from the announcement)
+and its registration check. For EACH one write `reason`: one or two short Arabic sentences on why it
+matches the request, using ONLY the facts given. Never invent a fee, a date, a city or a requirement;
+if a fact is missing, do not present it as known. An online opportunity can be joined from any city."""
 
 
 def evidence(repository, candidates: list[Candidate], ids: list[str], now) -> list[dict]:
@@ -39,17 +42,15 @@ class Verifier:
     def __init__(self, llm: Any, repository, now) -> None:
         self.llm, self.repository, self.now = llm, repository, now
 
-    def pick(self, request_text: str, readable: list[str], candidates: list[Candidate],
-             ids: list[str]) -> list[dict]:
-        """[{opportunity_id, reason}], at most 3, IDs only from `ids`."""
-        pick_schema = obj(opportunity_id={"type": "string", "enum": ids}, reason={"type": "string"})
-        schema = obj(picks={"type": "array", "items": pick_schema, "maxItems": MAX_PICKS})
+    def explain(self, request_text: str, readable: list[str], candidates: list[Candidate],
+                ids: list[str]) -> dict[str, str]:
+        """{opportunity_id: reason} for the given IDs (an ID it skips gets the template reason)."""
+        item = obj(opportunity_id={"type": "string", "enum": ids}, reason={"type": "string"})
+        schema = obj(explanations={"type": "array", "items": item, "maxItems": len(ids)})
         data = {"user_request": request_text, "understood_as": readable,
                 "opportunities": evidence(self.repository, candidates, ids, self.now)}
         answer = ask(self.llm, ROLE, data, schema)
-        seen, picks = set(), []
-        for pick in answer["picks"]:
-            if pick["opportunity_id"] not in seen:
-                seen.add(pick["opportunity_id"])
-                picks.append(pick)
-        return picks
+        reasons: dict[str, str] = {}
+        for entry in answer["explanations"]:
+            reasons.setdefault(entry["opportunity_id"], entry["reason"].strip())
+        return reasons
