@@ -60,6 +60,8 @@ logger = logging.getLogger(__name__)
 
 TYPES = ["course", "workshop", "internship", "volunteering", "event", "competition"]
 MODES = ["in_person", "online", "hybrid"]
+READ_ATTEMPTS = 2      # a malformed answer is asked once more
+DATE_SLACK_DAYS = 3    # query and form dates this close are the same request
 
 TYPE_WORDS = {"course": "دورة", "workshop": "ورشة", "internship": "تدريب", "volunteering": "تطوع",
               "event": "فعالية", "competition": "مسابقة"}
@@ -117,8 +119,15 @@ def read_request(query: str, profile: UserProfile, constraints: SearchConstraint
         {"role": "system", "content": SYSTEM_PROMPT.format(today=CLASSROOM_NOW.date().isoformat())},
         {"role": "user", "content": query},
     ]
-    answer = llm.complete(messages, schema)
-    said = check_answer(answer, schema)
+    # A malformed answer is a model glitch, not a reading: ask once more before failing.
+    for attempt in range(READ_ATTEMPTS):
+        try:
+            said = check_answer(llm.complete(messages, schema), schema)
+            break
+        except InvalidModelOutputError:
+            if attempt == READ_ATTEMPTS - 1:
+                raise
+            logger.warning("Request reading: malformed answer; asking once more")
     return merge(said, constraints, resolution)
 
 
@@ -146,6 +155,11 @@ def check_answer(answer: Any, schema: dict) -> dict:
 
 # --- merge the query with the form --------------------------------------------
 
+def _same_date(a: Any, b: Any) -> bool:
+    """Words like «منتصف نوفمبر» or «نهاية الشهر» are approximate: a few days apart is the same request."""
+    return isinstance(a, date) and isinstance(b, date) and abs((a - b).days) <= DATE_SLACK_DAYS
+
+
 def _unset(value: Any) -> bool:
     return value is None or value == []
 
@@ -160,8 +174,8 @@ def settle(field: str, from_query: Any, from_form: Any, resolution: str | None, 
         shared = [v for v in from_query if v in from_form]
         if shared:
             return shared  # they overlap: the query narrows the form, no contradiction
-    elif from_query == from_form:
-        return from_query
+    elif from_query == from_form or _same_date(from_query, from_form):
+        return from_form if _same_date(from_query, from_form) else from_query
     # A real contradiction.
     if resolution == "query":
         return from_query

@@ -13,7 +13,7 @@ from typing import Any
 
 from ..models import Candidate, SearchFilters
 from ..schemas import UserProfile
-from ..search.retrieval import tokens
+from ..search.retrieval import covers_topic, tokens
 from ..tools import candidate_summary, find_candidates
 from .common import ask, id_list, obj
 
@@ -40,7 +40,9 @@ class Searcher:
         topic = words if words and tokens(words) else filters.topic
         found = find_candidates(self.repository, replace(filters, topic=topic), self.profile, self.now,
                                 top_k=len(self.repository.all()))
-        return [c for c in found if answers_the_request(c)][:SHOWN]
+        # Results for other words must still be about the user's own topic
+        # (a re-search with «رسائل» once brought «تصميم رسائل صحية» to a writing request).
+        return [c for c in found if answers_the_request(c) and covers_topic(filters.topic, c.opportunity)][:SHOWN]
 
     def shortlist(self, user_topic: str, results: list[Candidate], hint: str) -> tuple[list[str], str]:
         """(IDs the agent keeps, its note). Asked only when there are results."""

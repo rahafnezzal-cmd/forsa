@@ -115,6 +115,19 @@ class _BM25:
 TITLE_HIT, TEXT_HIT = 1.0, 0.7
 
 
+def covers_topic(text: str | None, opp: Opportunity) -> bool:
+    """At least half of the topic words are in the title: the title names the topic.
+
+    A shared word in the text only («تصميم» + «مبسطة» in the description of
+    «تصميم رسائل صحية») is not the same topic.
+    """
+    query = set(tokens(text))
+    if not query:
+        return True  # no topic words: the filters alone decide
+    title_words = set(fields(opp)[0])
+    return len(query & title_words) * 2 >= len(query)
+
+
 def topic_coverage(text: str | None, opp: Opportunity) -> float | None:
     """Share of the topic words found in the opportunity, 0..1.
 
@@ -141,11 +154,9 @@ def search(text: str, candidates: list[Candidate], top_k: int = 10) -> list[Cand
 
     scored = []
     for i, candidate in enumerate(candidates):
-        title_words, content_words = set(split[i][0]), set(split[i][1])
-        matched = {w for w in query if w in title_words or w in content_words}
-        # A real match covers at least half of the topic words: one shared
-        # common word («مقدمه») is not the topic.
-        if len(matched) * 2 < len(query):
+        # A real match names at least half of the topic words in its title: one
+        # shared common word («مقدمه»), or words found only in the text, is not the topic.
+        if len(set(query) & set(split[i][0])) * 2 < len(query):
             continue
         score = TITLE_WEIGHT * titles.score(i, query) + contents.score(i, query)
         if score > 0:
