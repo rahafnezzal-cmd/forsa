@@ -58,7 +58,7 @@ from .infrastructure.errors import EvidenceValidationError, WorkflowTimeoutError
 from .llm.client import ModelClient
 from .models import Candidate, SearchFilters
 from .schemas import DiscoveryRequest, DiscoveryResponse, EligibilityStatus, Recommendation
-from .search.retrieval import topic_coverage
+from .search.retrieval import tokens, topic_coverage
 from .tools import candidate_summary
 from .understanding.request_reading import read_request
 from .validation import validate_recommendations
@@ -285,6 +285,10 @@ class Run:
         if not results:
             return []
         fallback = results[:SHORTLIST]
+        if not tokens(topic):
+            # No topic words: there is no topic to judge, so the rules in code decide
+            # (the searcher once dropped every result of «برسوم لا تتجاوز 100 ريال»).
+            return fallback
         if not self.clock.room_for_a_call():
             return fallback
         try:

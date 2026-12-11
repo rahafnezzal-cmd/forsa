@@ -323,3 +323,4 @@ Remaining failure: DEV-04 run 1, `search.recall`: found «قراءة التقا�
 **Check results (actually run)**
 - `python -m pytest checks` → 461 passed.
 - Live reads: «الجوف سكاكا» → المدينة: سكاكا (2 of 2); «برسوم لا تتجاوز 100 ريال» → الرسوم حتى 100 ريال, no topic; «ورشه عمل ذكاء اصطناعي في الرياض» → topic, workshop, الرياض. Full eval not rerun after these fixes.
+- Follow-up (live site after `1722f61`): both requests were read correctly but ended in `no_match`. The search tool returned 10 opportunities; the searcher agent kept none ("User did not specify a topic"). Rule fixed in `workflow.py` `[Claude-suggested]`: with no topic words the searcher agent is not asked; the rules in code decide (as DESIGN.md already said). Local end-to-end (TestClient, live model): «برسوم لا تتجاوز 100 ريال» → ok, 3 results (fees 0/75); «الجوف سكاكا» → ok, 2 in سكاكا + 1 online. `pytest checks` → 461 passed.
